@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.1 — 2026-12-24
 
 - Keep rope chunks evenly filled, so typing at one position no longer leaves a one-byte chunk per edit.
 - Apply large edit batches up to 25 times faster and build non-ASCII ropes about 7 times faster.
