@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "objspace"
 require "rbconfig"
 
 class RopeTest < Minitest::Test
@@ -181,5 +182,38 @@ class RopeTest < Minitest::Test
       assert_equal rope.to_s.scan(/\X/), rope.each_chunk.flat_map { |chunk| chunk.scan(/\X/) }
       rope.check_invariants!
     end
+  end
+
+  def test_repeated_insertions_into_a_full_chunk_do_not_fragment_the_rope
+    ["abcdefg\n" * 1000, "日本語\n" * 800].each do |text|
+      source = Denebola::Rope.new(text)
+      at = source.line_start(400)
+      rope = 1000.times.reduce(source) { |edited, _| edited.insert(at, "x") }
+      typed = 1000.times.reduce(source) { |edited, index| edited.insert(at + index, "x") }
+
+      [rope, typed].each do |edited|
+        assert_equal text.byteslice(0, at) + "x" * 1000 + text.byteslice(at..), edited.to_s
+        assert_operator edited.each_chunk.count, :<=, source.each_chunk.count + 3
+        edited.check_invariants!
+      end
+    end
+  end
+
+  def test_chunks_split_text_without_ascii_or_letters_at_grapheme_boundaries
+    ["👩‍💻", "🇯🇵", "\u0915\u094d\u0937", "e" + "\u0301" * 40, "각", "\r\n", "あe\u0301"].each do |cluster|
+      text = cluster * 60
+      rope = Denebola::Rope.new(text, chunk_size: 32)
+      assert_equal text.grapheme_clusters, rope.each_chunk.flat_map(&:grapheme_clusters), cluster.dump
+      assert_operator rope.each_chunk.map(&:bytesize).max, :<=, [32, cluster.bytesize].max
+    end
+  end
+
+  def test_a_rope_does_not_retain_its_source_string
+    source = "abcdefghi\n" * 200_000 + "x" * 900
+    rope = Denebola::Rope.new(source)
+    chunk = rope.each_chunk.to_a.last
+    dump = ObjectSpace.dump(chunk)
+    refute_includes dump, '"shared":true'
+    assert_equal source.bytesize, rope.bytesize
   end
 end

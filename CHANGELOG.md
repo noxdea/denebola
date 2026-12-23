@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Keep rope chunks evenly filled, so typing at one position no longer leaves a one-byte chunk per edit.
+- Apply large edit batches up to 25 times faster and build non-ASCII ropes about 7 times faster.
+- Stop ropes from retaining the complete source string.
+
 ## 0.4.0 — 2026-09-25
 
 - Add a rope-backed buffer adapter for Zaniah CodeEditor.

@@ -6,13 +6,17 @@ module Denebola
   class Rope
     DEFAULT_CHUNK_SIZE = 1024
     LINE_BREAK = /\r\n|[\r\n\u2028\u2029]/
+    # Neighbours of these kinds never share a grapheme cluster, so they can be split without walking the text.
+    STANDALONE = "[[\\p{ASCII}\\p{Greek}\\p{Cyrillic}\\p{Han}\\p{Hiragana}\\p{Katakana}\\u3000-\\u3004\\u3008-\\u3020가-힣]&&[^\\r\\p{M}]]"
+    CLUSTER_BOUNDARY = /(?<=#{STANDALONE})#{STANDALONE}/
+    private_constant :STANDALONE, :CLUSTER_BOUNDARY
 
     class Chunk
       attr_reader :text, :summary, :line_ends
       def initialize(text)
         @text = text.frozen? ? text : text.dup.freeze
         @line_ends = []
-        @summary = TextSummary.from_text(text, line_ends: @line_ends)
+        @summary = TextSummary.from_text(@text, line_ends: @line_ends)
         @line_ends.freeze
         freeze
       end
@@ -84,20 +88,8 @@ module Denebola
         raise ArgumentError, "overlapping edits" if start < previous
         previous = finish
       end
-      return self if normalized.empty?
-      return replace(normalized[0][0]...normalized[0][1], normalized[0][2]) if normalized.length == 1
-      # Split the remaining tree in order, so already consumed subtrees are never revisited.
-      result = Tree.new(summary: TextSummary, branching: tree.branching)
-      remaining = self
-      consumed = 0
-      normalized.each do |start, finish, text|
-        left, rest = remaining.split_at(start - consumed)
-        _, remaining = rest.split_at(finish - start)
-        result = join_trees(result, left.tree)
-        result = join_trees(result, Tree.new(chunks(text), summary: TextSummary, branching: tree.branching))
-        consumed = finish
-      end
-      with_tree(join_trees(result, remaining.tree))
+      # Working backwards keeps the original offsets of the remaining edits valid.
+      normalized.reverse_each.reduce(self) { |rope, (start, finish, text)| rope.replace(start...finish, text) }
     end
 
     def byteslice(offset, length = nil)
@@ -229,37 +221,44 @@ module Denebola
 
     def with_tree(tree) = self.class.new(chunk_size: chunk_size, tree: tree)
 
-    def join_trees(left, right)
-      return right if left.empty?
-      return left if right.empty?
-      boundary = chunks(left[left.size - 1].text + right[0].text)
-      left.slice(0, left.size - 1).append(boundary).append(right.slice(1, right.size - 1))
+    # Pieces are sized evenly: filling each to chunk_size would leave a sliver behind every edit of a full chunk.
+    def chunks(text)
+      result = []
+      offset = 0
+      while (remaining = text.bytesize - offset) > chunk_size
+        pieces = (remaining + chunk_size - 1) / chunk_size
+        length = cluster_prefix(text, offset, (remaining + pieces - 1) / pieces)
+        result << Chunk.new(text.byteslice(offset, length).freeze)
+        offset += length
+      end
+      return result if remaining.zero?
+      # A slice reaching the end of a string shares its buffer, which would retain the whole source.
+      text = (String.new(capacity: remaining, encoding: Encoding::UTF_8) << text.byteslice(offset, remaining)).freeze if offset.positive?
+      result << Chunk.new(text)
     end
 
-    def chunks(text)
-      return [] if text.empty?
-      return [Chunk.new(text)] if text.bytesize <= chunk_size
-      result = []
+    # Bytes of whole grapheme clusters from offset that fit in limit, or of one cluster if none fits.
+    def cluster_prefix(text, offset, limit)
       if text.ascii_only?
-        offset = 0
-        while offset < text.bytesize
-          length = [chunk_size, text.bytesize - offset].min
-          length -= 1 if text.getbyte(offset + length - 1) == 13 && text.getbyte(offset + length) == 10
-          result << Chunk.new(text.byteslice(offset, length))
-          offset += length
-        end
-      else
-        buffer = +""
-        text.each_grapheme_cluster do |grapheme|
-          if !buffer.empty? && buffer.bytesize + grapheme.bytesize > chunk_size
-            result << Chunk.new(buffer)
-            buffer = +""
-          end
-          buffer << grapheme
-        end
-        result << Chunk.new(buffer) unless buffer.empty?
+        crlf = text.getbyte(offset + limit - 1) == 13 && text.getbyte(offset + limit) == 10
+        return crlf ? limit - 1 : limit
       end
-      result
+      return $~.pre_match.bytesize if complete_slice(text, offset, limit).rindex(CLUSTER_BOUNDARY)
+      span = limit
+      loop do
+        span *= 2
+        length = 0
+        complete_slice(text, offset, span).each_grapheme_cluster do |cluster|
+          return length if length.positive? && length + cluster.bytesize > limit
+          length += cluster.bytesize
+        end
+        return length if offset + span >= text.bytesize
+      end
+    end
+
+    def complete_slice(text, offset, length)
+      length -= 1 while offset + length < text.bytesize && (text.getbyte(offset + length) & 0xc0) == 0x80
+      text.byteslice(offset, length)
     end
 
     def byte_bounds(range)
