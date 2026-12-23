@@ -243,17 +243,18 @@ module Denebola
     end
 
     def offset_at_utf16(utf16_offset)
-      raise RangeError, "UTF-16 offset out of bounds" unless utf16_offset.is_a?(Integer) && utf16_offset >= 0
-      scan_index until @index_complete || @indexed_utf16 >= utf16_offset
-      raise RangeError, "UTF-16 offset out of bounds" if utf16_offset > @indexed_utf16
+      start, text, units = checkpoint_before(utf16_offset, 2, "UTF-16")
+      start + Edit.utf16_prefix_bytesize(text, units)
+    end
 
-      index = @checkpoints.bsearch_index { |entry| entry[2] >= utf16_offset }
-      finish, _characters, units = @checkpoints[index]
-      return finish if units == utf16_offset
+    def character_offset_at(byte_offset)
+      validate_offset(byte_offset)
+      prefix_dimensions(byte_offset).first
+    end
 
-      start, _characters, units = @checkpoints[index - 1]
-      text = read_bytes(start, finish - start).force_encoding(Encoding::UTF_8)
-      start + Edit.utf16_prefix_bytesize(text, utf16_offset - units)
+    def offset_at_character(character_offset)
+      start, text, characters = checkpoint_before(character_offset, 1, "character")
+      start + text[0, characters].bytesize
     end
 
     def utf16_point_at(byte_offset)
@@ -533,6 +534,17 @@ module Denebola
         unpack_line_start(middle) <= offset ? low = middle + 1 : high = middle
       end
       [low - 1, 0].max
+    end
+
+    # [byte offset of a checkpoint, the text after it, the rest of value to find in that text].
+    def checkpoint_before(value, field, name)
+      scan_index until @index_complete || !value.is_a?(Integer) || @checkpoints.last[field] >= value
+      raise RangeError, "#{name} offset out of bounds" unless value.is_a?(Integer) && value.between?(0, @checkpoints.last[field])
+
+      index = @checkpoints.bsearch_index { |entry| entry[field] >= value }
+      start = @checkpoints[[index - 1, 0].max]
+      text = read_bytes(start[0], @checkpoints[index][0] - start[0]).force_encoding(Encoding::UTF_8)
+      [start[0], text, value - start[field]]
     end
 
     def prefix_dimensions(offset)

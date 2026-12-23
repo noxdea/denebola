@@ -216,4 +216,38 @@ class RopeTest < Minitest::Test
     refute_includes dump, '"shared":true'
     assert_equal source.bytesize, rope.bytesize
   end
+
+  def test_character_offsets_count_codepoints_like_string_indexes
+    text = "aé日😀\r\n👩‍💻e\u0301z"
+    rope = Denebola::Rope.new(text, chunk_size: 4)
+    offset = 0
+    text.each_char.with_index do |char, index|
+      assert_equal index, rope.character_offset_at(offset)
+      assert_equal offset, rope.offset_at_character(index)
+      offset += char.bytesize
+    end
+    assert_equal text.length, rope.character_offset_at(offset)
+    assert_equal offset, rope.offset_at_character(text.length)
+    [-1, text.length + 1, 1.0, nil].each { |invalid| assert_raises(RangeError) { rope.offset_at_character(invalid) } }
+    assert_raises(RangeError) { rope.character_offset_at(2) }
+  end
+
+  def test_grapheme_offsets_step_over_whole_clusters
+    text = "a👩‍💻\r\ne\u0301🇯🇵🇫🇷日"
+    boundaries = text.each_grapheme_cluster.inject([0]) { |offsets, cluster| offsets << offsets.last + cluster.bytesize }
+    [4, 1024].each do |chunk_size|
+      rope = Denebola::Rope.new(text, chunk_size: chunk_size)
+      offset = 0
+      text.each_char do |char|
+        assert_equal boundaries.find { |boundary| boundary > offset }, rope.next_grapheme_offset(offset)
+        offset += char.bytesize
+        assert_equal boundaries.reverse.find { |boundary| boundary < offset }, rope.previous_grapheme_offset(offset)
+      end
+      assert_nil rope.next_grapheme_offset(text.bytesize)
+      assert_nil rope.previous_grapheme_offset(0)
+      assert_raises(RangeError) { rope.next_grapheme_offset(2) }
+    end
+    assert_nil Denebola::Rope.new.next_grapheme_offset(0)
+    assert_nil Denebola::Rope.new.previous_grapheme_offset(0)
+  end
 end

@@ -175,6 +175,42 @@ module Denebola
       start + text[0, point.column].bytesize
     end
 
+    # Character offsets count Unicode codepoints, like #length and String indexes.
+    def character_offset_at(byte_offset) = summary_before(byte_offset).length
+
+    def offset_at_character(character_offset)
+      raise RangeError, "character offset out of bounds" unless character_offset.is_a?(Integer) && character_offset.between?(0, length)
+      _, chunk, prefix = tree.locate(character_offset, :length)
+      return bytesize unless chunk
+      prefix.bytesize + chunk.text[0, character_offset - prefix.length].bytesize
+    end
+
+    # The end of the grapheme cluster containing byte_offset, or nil at the end of the text.
+    def next_grapheme_offset(byte_offset)
+      _, chunk, prefix = locate_byte_offset(byte_offset)
+      return nil unless chunk
+      position = prefix.bytesize
+      chunk.text.each_grapheme_cluster do |cluster|
+        position += cluster.bytesize
+        return position if position > byte_offset
+      end
+    end
+
+    # The nearest grapheme cluster boundary before byte_offset, or nil at the start of the text.
+    def previous_grapheme_offset(byte_offset)
+      index, chunk, prefix = locate_byte_offset(byte_offset)
+      return nil if byte_offset.zero?
+      if byte_offset == prefix.bytesize
+        chunk = tree[index - 1]
+        prefix = tree.prefix_summary(index - 1)
+      end
+      position = prefix.bytesize
+      chunk.text.each_grapheme_cluster do |cluster|
+        return position if position + cluster.bytesize >= byte_offset
+        position += cluster.bytesize
+      end
+    end
+
     def utf16_offset_at(byte_offset) = summary_before(byte_offset).utf16_length
 
     def offset_at_utf16(utf16_offset)

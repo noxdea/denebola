@@ -11,6 +11,8 @@
 - Fix `Sheet` keeping `1` when `set_many` replaced it with `1.0`, and partial summaries counting the previous class after `set`.
 - Fix partial `Sheet` sums staying `NaN` or losing small values after a `NaN`, infinite, or very large cell was removed.
 - Accept rounded float sums in `Sheet#check_invariants!`.
+- Add `character_offset_at` and `offset_at_character` to `Rope` and `LazyRope` for converting between byte and codepoint offsets.
+- Add `Rope#next_grapheme_offset` and `Rope#previous_grapheme_offset` for moving a cursor by whole grapheme clusters.
 
 ## 0.4.0 — 2026-09-25
 

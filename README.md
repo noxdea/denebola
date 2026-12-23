@@ -123,10 +123,22 @@ rope = Denebola::Rope.new("😀\n日本")
 rope.point_at(8)                              # => Point(row: 1, column: 1)
 rope.offset_at(Denebola::Point.new(1, 1))     # => 8
 rope.line_start(1)                            # => 5
+rope.character_offset_at(8)                   # => 3
+rope.offset_at_character(3)                   # => 8
 rope.utf16_offset_at(8)                       # => 4
 rope.offset_at_utf16(4)                       # => 8
 rope.utf16_point_at(4)                        # => Point(row: 0, column: 2)
 rope.offset_at_utf16_point(Denebola::Point.new(0, 2)) # => 4
+```
+
+`next_grapheme_offset` and `previous_grapheme_offset` move a cursor by whole grapheme clusters. They return `nil` at the end and the start of the text:
+
+```ruby
+rope = Denebola::Rope.new("👩‍💻e\u0301!")
+
+rope.next_grapheme_offset(0)       # => 11
+rope.next_grapheme_offset(11)      # => 14
+rope.previous_grapheme_offset(14)  # => 11
 ```
 
 `Point` accepts positional or keyword `row` and `column`. Unqualified offsets are UTF-8 byte offsets. Normal columns count Unicode codepoints, not screen cells or graphemes. UTF-16 methods count code units and reject offsets inside a surrogate pair. `offset_at` and `offset_at_utf16_point` require a column within the line's content.

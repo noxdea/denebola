@@ -84,7 +84,11 @@ class LazyRopeTest < Minitest::Test
         assert_equal eager.point_at(offset), lazy.point_at(offset), "point at byte #{offset}"
         assert_equal eager.utf16_offset_at(offset), lazy.utf16_offset_at(offset), "UTF-16 at byte #{offset}"
         assert_equal eager.utf16_point_at(offset), lazy.utf16_point_at(offset), "UTF-16 point at byte #{offset}"
+        characters = eager.character_offset_at(offset)
+        assert_equal characters, lazy.character_offset_at(offset), "character at byte #{offset}"
+        assert_equal offset, lazy.offset_at_character(characters)
       end
+      [-1, eager.length + 1, 1.0].each { |invalid| assert_raises(RangeError) { lazy.offset_at_character(invalid) } }
       (0..eager.utf16_length).each do |units|
         expected = begin
           eager.offset_at_utf16(units)

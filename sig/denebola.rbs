@@ -131,6 +131,10 @@ module Denebola
     def line_start: (Integer) -> Integer
     def point_at: (Integer) -> Point
     def offset_at: (Point) -> Integer
+    def character_offset_at: (Integer) -> Integer
+    def offset_at_character: (Integer) -> Integer
+    def next_grapheme_offset: (Integer) -> Integer?
+    def previous_grapheme_offset: (Integer) -> Integer?
     def utf16_offset_at: (Integer) -> Integer
     def offset_at_utf16: (Integer) -> Integer
     def utf16_point_at: (Integer) -> Point
@@ -177,6 +181,8 @@ module Denebola
     def apply_edits: (Array[[Range[Integer?], String]]) -> LazyRope
     def point_at: (Integer) -> Point
     def offset_at: (Point) -> Integer
+    def character_offset_at: (Integer) -> Integer
+    def offset_at_character: (Integer) -> Integer
     def utf16_offset_at: (Integer) -> Integer
     def offset_at_utf16: (Integer) -> Integer
     def utf16_point_at: (Integer) -> Point
