@@ -6,13 +6,16 @@ module Denebola
     # tree. Point edits touch log(row extent) * log(column extent) index nodes.
     class RangeIndex
       class ValueNode
-        attr_reader :key, :count, :left, :right, :height, :minimum, :maximum
+        attr_reader :key, :count, :left, :right, :height, :minimum, :maximum, :sum
 
         def initialize(key, count, left, right)
           @key, @count, @left, @right = key, count, left, right
           @height = 1 + [left&.height || 0, right&.height || 0].max
           @minimum = left ? left.minimum : key
           @maximum = right ? right.maximum : key
+          @sum = key * count
+          @sum += left.sum if left
+          @sum += right.sum if right
           freeze
         end
       end
@@ -85,8 +88,12 @@ module Denebola
       class ValueBag
         attr_reader :summary, :count
 
-        def initialize(count: 0, sum: 0, types: {}, numbers: nil)
-          @count, @sum, @types, @numbers = count, sum, types.freeze, numbers
+        # Sums are rebuilt from the remaining values, never by subtraction: removing a NaN,
+        # an infinity or a much larger float could not be undone. `unordered` counts the
+        # numerics that have no place in the ordered `numbers`.
+        def initialize(count: 0, types: {}, numbers: nil, unordered: {})
+          @count, @types, @numbers, @unordered = count, types.freeze, numbers, unordered.freeze
+          sum = @unordered.sum(numbers ? numbers.sum : 0) { |value, repeats| value * repeats }
           @summary = Sheet::Summary.new(count: count, sum: sum,
             min: numbers&.minimum, max: numbers&.maximum, types: @types)
           freeze
@@ -104,22 +111,25 @@ module Denebola
         def update(value, delta)
           return self if delta.zero?
 
-          types = @types.dup
-          type_count = types.fetch(value.class, 0) + delta
-          raise "negative type count in range index" if type_count.negative?
-          type_count.zero? ? types.delete(value.class) : types[value.class] = type_count
-          sum = @sum + (value.is_a?(Numeric) ? value * delta : 0)
-          numbers = if comparable_number?(value)
-            ValueTree.update(@numbers, value, delta)
-          else
-            @numbers
+          types = tally(@types, value.class, delta)
+          numbers, unordered = @numbers, @unordered
+          if comparable_number?(value)
+            numbers = ValueTree.update(numbers, value, delta)
+          elsif value.is_a?(Numeric)
+            unordered = tally(unordered, value == value ? value : Float::NAN, delta)
           end
-          self.class.new(count: @count + delta, sum: sum, types: types, numbers: numbers)
+          self.class.new(count: @count + delta, types: types, numbers: numbers, unordered: unordered)
         end
 
         def empty? = count.zero?
 
         private
+
+        def tally(counts, key, delta)
+          count = counts.fetch(key, 0) + delta
+          raise "negative count in range index" if count.negative?
+          count.zero? ? counts.except(key) : counts.merge(key => count)
+        end
 
         def comparable_number?(value)
           value.is_a?(Numeric) && !(value <=> value).nil?
@@ -149,8 +159,6 @@ module Denebola
         end
 
         def update(column, old_value, new_value)
-          return self if old_value == new_value
-
           root, capacity = @root, @capacity
           while column >= capacity
             root = ColumnNode.new(left: root, right: nil) if root
@@ -234,7 +242,7 @@ module Denebola
       end
 
       def update(row, column, old_value, new_value)
-        return self if unchanged_value?(old_value, new_value)
+        return self if old_value.eql?(new_value)
 
         root, capacity = @root, @capacity
         while row >= capacity
@@ -279,10 +287,6 @@ module Denebola
       end
 
       private
-
-      def unchanged_value?(old_value, new_value)
-        old_value.nil? ? new_value.nil? : !new_value.nil? && old_value.class == new_value.class && old_value == new_value
-      end
 
       def update_row(node, first, finish, row, column, old_value, new_value)
         columns = (node&.columns || ColumnIndex.new).update(column, old_value, new_value)

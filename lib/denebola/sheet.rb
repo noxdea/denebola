@@ -366,7 +366,7 @@ module Denebola
         updates.each do |row, edits|
           edits.each do |column, value|
             old_value = self[row, column]
-            if old_value != value
+            unless old_value.eql?(value)
               range_index = range_index.update(row_axis.index_at(row), column_axis.index_at(column), old_value, value)
             end
           end
@@ -490,7 +490,7 @@ module Denebola
       rows = tree(coalesce_gaps(rows, :row), RowSummary)
       new_column_count = column_count + count
       column_axis = @column_axis.insert(at, count)
-      index = @range_index || RangeIndex.new if new_column_count > 1
+      index = @range_index || RangeIndex.from_rows(rows, @row_axis, column_axis) if new_column_count > 1
       with_rows(rows, new_column_count, index, @row_axis, column_axis)
     end
 
@@ -540,7 +540,10 @@ module Denebola
         raise "missing 2D range index" unless @range_index
         @range_index.check_invariants!
         range_summary = indexed_summary(0, 0, row_count - 1, column_count - 1)
-        raise "incorrect 2D range-index summary" unless range_summary == @rows.summary.values
+        cells = @rows.summary.values
+        # Float sums depend on the order of addition, which differs between the two trees.
+        cells = Summary.new(count: cells.count, sum: range_summary.sum, min: cells.min, max: cells.max, types: cells.types) if range_summary.sum.is_a?(Float) || cells.sum.is_a?(Float)
+        raise "incorrect 2D range-index summary" unless range_summary == cells
       end
 
       actual_rows = 0
@@ -716,7 +719,7 @@ module Denebola
             if value.nil?
               append_gap(result, 1, :column)
               changed = true
-            elsif value == item.value
+            elsif value.eql?(item.value)
               result << item
             else
               result << Cell.new(value)

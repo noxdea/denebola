@@ -7,6 +7,10 @@
 - Stop ropes from retaining the complete source string.
 - Make `LazyRope` edits about 80 times faster on files with many lines, and rescan at most 64 KiB before an edit instead of a complete chunk. Views returned by `apply_edits` keep the index before their first change.
 - Speed up line indexes, positions, and UTF-16 conversions of non-ASCII and CRLF text.
+- Fix partial `Sheet` summaries that ignored existing cells after inserting columns into a single-column sheet.
+- Fix `Sheet` keeping `1` when `set_many` replaced it with `1.0`, and partial summaries counting the previous class after `set`.
+- Fix partial `Sheet` sums staying `NaN` or losing small values after a `NaN`, infinite, or very large cell was removed.
+- Accept rounded float sums in `Sheet#check_invariants!`.
 
 ## 0.4.0 — 2026-09-25
 

@@ -290,4 +290,35 @@ class SheetTest < Minitest::Test
     assert_equal Denebola::Sheet::Summary.zero, changed.summary(2_000_000, 0, 3_000_000, 16_383)
     changed.check_invariants!
   end
+
+  def test_widening_a_single_column_sheet_keeps_partial_summaries
+    sheet = Denebola::Sheet.new.set_many([[0, 0, 1], [1, 0, 2]])
+    [sheet.insert_columns(1, 1), sheet.set(0, 2, 9).delete_columns(1, 2).insert_columns(1, 1)].each do |wider|
+      assert_equal 3, wider.summary(0, 0, 1, 0).sum
+      wider.check_invariants!
+    end
+  end
+
+  def test_replacing_a_number_with_an_equal_one_of_another_class
+    sheet = Denebola::Sheet.new.set_many([[0, 0, 5], [0, 1, 1]])
+    [sheet.set(0, 1, 1.0), sheet.set_many([[0, 1, 1.0]])].each do |changed|
+      assert_instance_of Float, changed[0, 1]
+      assert_equal({ Float => 1 }, changed.summary(0, 1, 0, 1).types)
+      changed.check_invariants!
+    end
+    assert_equal({ Integer => 1 }, sheet.summary(0, 1, 0, 1).types)
+  end
+
+  def test_partial_sums_recover_after_removing_extreme_numbers
+    sheet = Denebola::Sheet.new.set_many([[0, 0, 1.0], [0, 1, 0]])
+    [Float::NAN, Float::INFINITY, 1e100].each do |value|
+      assert_equal 1.0, sheet.set(1, 0, value).delete(1, 0).summary(0, 0, 1, 0).sum, value.to_s
+    end
+    assert_predicate sheet.set(1, 0, Float::NAN).summary(0, 0, 1, 0).sum, :nan?
+  end
+
+  def test_invariants_accept_rounded_float_sums
+    sheet = Denebola::Sheet.new.set_many(Array.new(50) { |i| [i % 10, i / 10, 0.1 * (i * 7 % 11)] })
+    assert sheet.check_invariants!
+  end
 end
