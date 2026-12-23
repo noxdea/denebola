@@ -137,6 +137,8 @@ module Denebola
       end
 
       def +(other)
+        return other if count.zero?
+        return self if other.count.zero?
         types = @types.dup
         other.types.each { |type, count| types[type] = types.fetch(type, 0) + count }
         types.freeze
@@ -361,7 +363,8 @@ module Denebola
       column_axis = @column_axis.ensure_length(new_column_count)
       index = if new_column_count <= 1
         nil
-      elsif @range_index
+      # Updating one cell costs about ten times its share of a rebuild.
+      elsif @range_index && updates.sum { |_, edits| edits.length } * 10 < cell_count
         range_index = @range_index
         updates.each do |row, edits|
           edits.each do |column, value|

@@ -13,6 +13,7 @@
 - Accept rounded float sums in `Sheet#check_invariants!`.
 - Add `character_offset_at` and `offset_at_character` to `Rope` and `LazyRope` for converting between byte and codepoint offsets.
 - Add `Rope#next_grapheme_offset` and `Rope#previous_grapheme_offset` for moving a cursor by whole grapheme clusters.
+- Build the `Sheet` range index in bulk, making large `set_many` imports about 5 times faster.
 
 ## 0.4.0 — 2026-09-25
 

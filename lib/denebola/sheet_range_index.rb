@@ -46,6 +46,37 @@ module Denebola
           end
         end
 
+        def merge(first, second)
+          return first || second unless first && second
+
+          left, right = entries(first), entries(second)
+          merged = []
+          until left.empty? || right.empty?
+            comparison = left.last[0] <=> right.last[0]
+            raise ArgumentError, "numeric cell values are not mutually comparable" unless comparison
+            key, count = comparison.negative? ? right.pop : left.pop
+            count += right.pop[1] if comparison.zero?
+            merged << [key, count]
+          end
+          merged.concat(left.reverse!, right.reverse!).reverse!
+          balanced(merged, 0, merged.length)
+        end
+
+        def entries(root, result = [])
+          entries(root.left, result) if root.left
+          result << [root.key, root.count]
+          entries(root.right, result) if root.right
+          result
+        end
+
+        def balanced(entries, first, finish)
+          return nil if first == finish
+
+          middle = (first + finish) / 2
+          key, count = entries[middle]
+          ValueNode.new(key, count, balanced(entries, first, middle), balanced(entries, middle + 1, finish))
+        end
+
         def remove_root(root)
           return root.right unless root.left
           return root.left unless root.right
@@ -121,7 +152,17 @@ module Denebola
           self.class.new(count: @count + delta, types: types, numbers: numbers, unordered: unordered)
         end
 
+        def merge(other)
+          self.class.new(count: count + other.count, types: @types.merge(other.types) { |_, left, right| left + right },
+            numbers: ValueTree.merge(@numbers, other.numbers),
+            unordered: @unordered.merge(other.unordered) { |_, left, right| left + right })
+        end
+
         def empty? = count.zero?
+
+        protected
+
+        attr_reader :types, :numbers, :unordered
 
         private
 
@@ -143,6 +184,23 @@ module Denebola
           @left, @right, @bag = left, right, bag
           @summary = bag ? bag.summary : summary_of(left) + summary_of(right)
           freeze
+        end
+
+        # Cells are [column, value] pairs in column order.
+        def self.build(cells, first, finish)
+          return nil if cells.empty?
+          return new(bag: ValueBag.zero.update(cells[0][1], 1)) if finish - first == 1
+
+          middle = (first + finish) / 2
+          split = cells.bsearch_index { |column, _| column >= middle } || cells.length
+          new(left: build(cells.take(split), first, middle), right: build(cells.drop(split), middle, finish))
+        end
+
+        def self.merge(first, second)
+          return first || second unless first && second
+          return new(bag: first.bag.merge(second.bag)) if first.bag
+
+          new(left: merge(first.left, second.left), right: merge(first.right, second.right))
         end
 
         private
@@ -259,8 +317,10 @@ module Denebola
         query(@root, 0, @capacity, top, [bottom + 1, @capacity].min, left, right)
       end
 
+      # Merging children bottom-up visits each value once per tree level, unlike an update per cell.
       def self.from_rows(rows, row_axis, column_axis)
-        index = new
+        capacity = 1 << [column_axis.next_index - 1, 0].max.bit_length
+        entries = []
         row = 0
         rows.each do |item|
           if item.is_a?(Gap)
@@ -268,18 +328,37 @@ module Denebola
             next
           end
           column = 0
+          cells = []
           item.columns.each do |cell|
             if cell.is_a?(Gap)
               column += cell.length
             else
-              index = index.update(row_axis.index_at(row), column_axis.index_at(column), nil, cell.value)
+              cells << [column_axis.index_at(column), cell.value]
               column += 1
             end
           end
+          entries << [row_axis.index_at(row), ColumnNode.build(cells.sort_by!(&:first), 0, capacity)]
           row += 1
         end
-        index
+        return new if entries.empty?
+
+        entries.sort_by!(&:first)
+        row_capacity = 1 << entries.last[0].bit_length
+        new(root: build(entries, 0, row_capacity, capacity), capacity: row_capacity)
       end
+
+      def self.build(entries, first, finish, column_capacity)
+        return nil if entries.empty?
+        return RowNode.new(nil, nil, ColumnIndex.new(root: entries[0][1], capacity: column_capacity)) if finish - first == 1
+
+        middle = (first + finish) / 2
+        split = entries.bsearch_index { |row, _| row >= middle } || entries.length
+        left = build(entries.take(split), first, middle, column_capacity)
+        right = build(entries.drop(split), middle, finish, column_capacity)
+        columns = left && right ? ColumnIndex.new(root: ColumnNode.merge(left.columns.root, right.columns.root), capacity: column_capacity) : (left || right).columns
+        RowNode.new(left, right, columns)
+      end
+      private_class_method :build
 
       def check_invariants!
         check_row(@root, 0, @capacity) if @root

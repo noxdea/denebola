@@ -321,4 +321,24 @@ class SheetTest < Minitest::Test
     sheet = Denebola::Sheet.new.set_many(Array.new(50) { |i| [i % 10, i / 10, 0.1 * (i * 7 % 11)] })
     assert sheet.check_invariants!
   end
+
+  def test_bulk_built_index_answers_and_updates_like_one_built_cell_by_cell
+    random = Random.new(77)
+    values = [1, 2, 2, 5.5, -3, 7r, "a", :b, true, Float::NAN]
+    cells = Array.new(300) { [random.rand(120), random.rand(40), values.sample(random: random)] }
+    bulk = Denebola::Sheet.new.set_many(cells)
+    single = cells.reduce(Denebola::Sheet.new) { |sheet, cell| sheet.set(*cell) }
+    updates = Array.new(200) { [random.rand(130), random.rand(45), [nil, *values].sample(random: random)] }
+
+    [[bulk, single], [bulk.set_many(updates), updates.reduce(single) { |sheet, cell| sheet.set(*cell) }],
+     [bulk.delete_rows(3, 50).set_many(updates), updates.reduce(single.delete_rows(3, 50)) { |sheet, cell| sheet.set(*cell) }]].each do |actual, expected|
+      100.times do
+        top, bottom = [random.rand(130), random.rand(130)].minmax
+        left, right = [random.rand(45), random.rand(45)].minmax
+        want, got = [expected, actual].map { |sheet| sheet.summary(top, left, bottom, right) }
+        assert_equal [want.count, want.min, want.max, want.types], [got.count, got.min, got.max, got.types]
+        want.sum.to_f.nan? ? assert_predicate(got.sum, :nan?) : assert_in_delta(want.sum, got.sum, 1e-9)
+      end
+    end
+  end
 end
