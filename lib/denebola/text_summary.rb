@@ -27,13 +27,25 @@ module Denebola
       ascii = text.ascii_only?
       bytes = ascii ? text : text.b
       start = lines = first = longest = longest_row = 0
-      Edit.each_line_break(bytes) do |ending, finish|
-        width = ascii ? ending - start : text.byteslice(start, ending - start).length
-        first = width if lines.zero?
-        longest, longest_row = width, lines if width > longest
-        lines += 1
-        start = finish
-        line_ends << start if line_ends
+      if ascii && !text.include?("\r")
+        # A block call for every line would cost a fifth of the time for source code.
+        while (ending = text.index("\n", start))
+          width = ending - start
+          first = width if lines.zero?
+          longest, longest_row = width, lines if width > longest
+          lines += 1
+          start = ending + 1
+          line_ends << start if line_ends
+        end
+      else
+        Edit.each_line_break(bytes) do |ending, finish|
+          width = ascii ? ending - start : text.byteslice(start, ending - start).length
+          first = width if lines.zero?
+          longest, longest_row = width, lines if width > longest
+          lines += 1
+          start = finish
+          line_ends << start if line_ends
+        end
       end
       last = ascii ? text.bytesize - start : text.byteslice(start, text.bytesize - start).length
       first = last if lines.zero?
