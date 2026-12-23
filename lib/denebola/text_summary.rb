@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative "edit"
+
 module Denebola
   # The number of line breaks is additive, except CR + LF is one break.
   class TextSummary
@@ -22,39 +24,23 @@ module Denebola
     def self.zero = ZERO
 
     def self.from_text(text, line_ends: nil)
-      if text.ascii_only? && !text.include?("\r")
-        start = lines = first = longest = longest_row = 0
-        while (ending = text.index("\n", start))
-          width = ending - start
-          first = width if lines.zero?
-          longest, longest_row = width, lines if width > longest
-          lines += 1
-          start = ending + 1
-          line_ends << start if line_ends
-        end
-        last = text.bytesize - start
-        first = last if lines.zero?
-        longest, longest_row = last, lines if last > longest
-        return new(bytesize: text.bytesize, length: text.bytesize, utf16_length: text.bytesize,
-                   break_count: lines, longest_row: longest_row, longest_row_length: longest,
-                   first_line_length: first, last_line_length: last, starts_with_lf: text.start_with?("\n"))
+      ascii = text.ascii_only?
+      bytes = ascii ? text : text.b
+      start = lines = first = longest = longest_row = 0
+      Edit.each_line_break(bytes) do |ending, finish|
+        width = ascii ? ending - start : text.byteslice(start, ending - start).length
+        first = width if lines.zero?
+        longest, longest_row = width, lines if width > longest
+        lines += 1
+        start = finish
+        line_ends << start if line_ends
       end
-      rows = text.split(/\r\n|[\r\n\u2028\u2029]/, -1)
-      rows = [""] if rows.empty?
-      lengths = rows.map(&:length)
-      longest = lengths.max
-      chars = text.length
-      supplementary = text.ascii_only? ? 0 : text.scan(/[\u{10000}-\u{10ffff}]/).length
-      if line_ends
-        offset = 0
-        text.split(/(\r\n|[\r\n\u2028\u2029])/, -1).each_with_index do |part, index|
-          offset += part.bytesize
-          line_ends << offset if index.odd?
-        end
-      end
-      new(bytesize: text.bytesize, length: chars, utf16_length: chars + supplementary,
-          break_count: rows.length - 1, longest_row: lengths.index(longest), longest_row_length: longest,
-          first_line_length: lengths.first, last_line_length: lengths.last,
+      last = ascii ? text.bytesize - start : text.byteslice(start, text.bytesize - start).length
+      first = last if lines.zero?
+      longest, longest_row = last, lines if last > longest
+      new(bytesize: text.bytesize, length: text.length, utf16_length: Edit.utf16_length(text),
+          break_count: lines, longest_row: longest_row, longest_row_length: longest,
+          first_line_length: first, last_line_length: last,
           starts_with_lf: text.start_with?("\n"), ends_with_cr: text.end_with?("\r"))
     end
 

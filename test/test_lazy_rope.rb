@@ -394,4 +394,46 @@ class LazyRopeTest < Minitest::Test
       assert_raises(IOError) { rope.bytesize }
     end
   end
+
+  def test_large_files_match_rope_around_every_index_step
+    step = 65_536
+    sources = ["x" * (step - 1) + "\r\n" + "日😀\r" * 12_000, "a\u2028é\r\n" * 24_000]
+    sources.each do |source|
+      Tempfile.create("denebola-lazy") do |file|
+        file.binmode
+        file.write(source)
+        file.flush
+        lazy = Denebola::LazyRope.open(file.path)
+        eager = Denebola::Rope.new(source)
+        assert_same_positions(eager, lazy)
+        [[1, 1, "\n"], [0, 1, "\r\n日"], [eager.line_count - 5, eager.line_count - 2, "end\r"]].each do |from, to, text|
+          range = eager.line_start(from)...eager.line_start(to)
+          eager = eager.replace(range, text)
+          lazy.edit(range, text)
+          assert_same_positions(eager, lazy)
+        end
+        batch = [[0...0, "z\n"], [eager.line_start(9)...eager.line_start(12), "\n"]]
+        assert_same_positions(eager.apply_edits(batch), lazy.apply_edits(batch))
+        assert_same_positions(eager, lazy)
+        lazy.check_invariants!
+      ensure
+        lazy&.close
+      end
+    end
+  end
+
+  def assert_same_positions(eager, lazy)
+    assert_equal eager.to_s, lazy.to_s
+    assert_equal eager.line_count, lazy.line_count(exact: true)
+    assert_equal eager.utf16_length, lazy.utf16_length
+    (0...eager.line_count).step(997).chain([1, 2, eager.line_count - 1]).each do |row|
+      start = eager.line_start(row)
+      units = eager.utf16_offset_at(start)
+      assert_equal eager.line(row), lazy.line(row)
+      assert_equal start, lazy.line_start(row)
+      assert_equal units, lazy.utf16_offset_at(start)
+      assert_equal start, lazy.offset_at_utf16(units)
+      assert_equal eager.utf16_point_at(start), lazy.utf16_point_at(start)
+    end
+  end
 end

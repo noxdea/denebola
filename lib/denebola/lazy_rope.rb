@@ -6,6 +6,9 @@ module Denebola
   class LazyRope
     DEFAULT_CHUNK_SIZE = 1_048_576
     DEFAULT_CACHE_CHUNKS = 8
+    # An edit rescans at most this much text before it, and a position lookup reads at most this much.
+    INDEX_STEP = 65_536
+    private_constant :INDEX_STEP
     FilePiece = Struct.new(:offset, :bytesize, keyword_init: true)
     TextPiece = Struct.new(:rope, keyword_init: true) do
       def bytesize = rope.bytesize
@@ -85,7 +88,8 @@ module Denebola
     def line_count(exact: false)
       index_to_eof if exact
       return packed_line_count if @index_complete
-      scan_index if @indexed_offset.zero? && bytesize.positive?
+      index_to([chunk_size, bytesize].min)
+      return packed_line_count if @index_complete
 
       known_lines = packed_line_count + (@pending_cr ? 1 : 0)
       breaks = known_lines - 1
@@ -209,7 +213,7 @@ module Denebola
         consumed = finish
       end
       updated.concat(pieces_for(consumed, bytesize))
-      snapshot_with(coalesce(updated))
+      snapshot_with(coalesce(updated), normalized[0][0])
     end
 
     def point_at(byte_offset)
@@ -230,7 +234,7 @@ module Denebola
       content = line(point.row)
       raise RangeError, "column out of bounds" unless point.column.is_a?(Integer) && point.column.between?(0, content.length)
 
-      start + content.each_char.take(point.column).join.bytesize
+      start + content[0, point.column].bytesize
     end
 
     def utf16_offset_at(byte_offset)
@@ -240,45 +244,30 @@ module Denebola
 
     def offset_at_utf16(utf16_offset)
       raise RangeError, "UTF-16 offset out of bounds" unless utf16_offset.is_a?(Integer) && utf16_offset >= 0
-      index_to_eof
+      scan_index until @index_complete || @indexed_utf16 >= utf16_offset
       raise RangeError, "UTF-16 offset out of bounds" if utf16_offset > @indexed_utf16
 
-      checkpoint = @checkpoints.bsearch { |entry| entry[2] > utf16_offset }
-      checkpoint = checkpoint ? @checkpoints[@checkpoints.index(checkpoint) - 1] : @checkpoints.last
-      offset, _characters, units = checkpoint
-      return offset if units == utf16_offset
+      index = @checkpoints.bsearch_index { |entry| entry[2] >= utf16_offset }
+      finish, _characters, units = @checkpoints[index]
+      return finish if units == utf16_offset
 
-      each_codepoint_from(offset) do |codepoint, byte_start, _byte_finish|
-        width = codepoint > 0xFFFF ? 2 : 1
-        raise RangeError, "UTF-16 offset splits a surrogate pair" if units + width > utf16_offset
-        units += width
-        return _byte_finish if units == utf16_offset
-        break if units > utf16_offset
-      end
-      raise RangeError, "UTF-16 offset out of bounds"
+      start, _characters, units = @checkpoints[index - 1]
+      text = read_bytes(start, finish - start).force_encoding(Encoding::UTF_8)
+      start + Edit.utf16_prefix_bytesize(text, utf16_offset - units)
     end
 
     def utf16_point_at(byte_offset)
       point = point_at(byte_offset)
       start = line_start(point.row)
-      Point.new(point.row, [utf16_offset_at(byte_offset) - utf16_offset_at(start), 0].max)
+      return point if byte_offset <= start
+      Point.new(point.row, Edit.utf16_length(read_bytes(start, byte_offset - start).force_encoding(Encoding::UTF_8)))
     end
 
     def offset_at_utf16_point(point)
       start = line_start(point.row)
       content = line(point.row)
-      units = 0
-      bytes = 0
-      content.each_codepoint do |codepoint|
-        return start + bytes if units == point.column
-        width = codepoint > 0xFFFF ? 2 : 1
-        raise RangeError, "UTF-16 column splits a surrogate pair" if units + width > point.column
-        units += width
-        bytes += codepoint.chr(Encoding::UTF_8).bytesize
-      end
-      return start + bytes if units == point.column
-
-      raise RangeError, "column out of bounds"
+      raise RangeError, "column out of bounds" if point.column > Edit.utf16_length(content)
+      start + Edit.utf16_prefix_bytesize(content, point.column)
     end
 
     def anchor(byte_offset, bias: :right)
@@ -376,14 +365,14 @@ module Denebola
       @piece_ends = @pieces.map { |piece| total += piece.bytesize }
     end
 
-    def snapshot_with(pieces)
+    def snapshot_with(pieces, first_change)
       ensure_unchanged!
       snapshot = dup
       snapshot.instance_variable_set(:@cache, {})
       snapshot.instance_variable_set(:@cached_bytes, 0)
       snapshot.instance_variable_set(:@pieces, pieces.freeze)
       snapshot.__send__(:rebuild_piece_ends)
-      snapshot.__send__(:reset_index)
+      snapshot.__send__(:invalidate_index_from, first_change)
       snapshot
     end
 
@@ -481,12 +470,11 @@ module Denebola
       # Re-scan the byte before an edit as well: inserting or removing an LF
       # can change whether a preceding CR is one terminator or half of CRLF.
       rewind_to = [offset - 1, 0].max
-      checkpoint_index = @checkpoints.rindex { |entry| entry[0] <= rewind_to } || 0
-      checkpoint = @checkpoints[checkpoint_index]
+      checkpoint_index = (@checkpoints.bsearch_index { |entry| entry[0] > rewind_to } || @checkpoints.length) - 1
       @checkpoints = @checkpoints.take(checkpoint_index + 1)
-      @indexed_offset, @indexed_characters, @indexed_utf16, @pending_cr = checkpoint
-      starts = @line_starts.unpack("Q<*").take_while { |line_start| line_start <= @indexed_offset }
-      @line_starts = starts.pack("Q<*")
+      @indexed_offset, @indexed_characters, @indexed_utf16, @pending_cr = @checkpoints.last
+      rows = line_index_at(@pending_cr ? @indexed_offset - 1 : @indexed_offset) + 1
+      @line_starts = @line_starts.byteslice(0, rows * 8)
       @index_complete = false
     end
 
@@ -505,31 +493,33 @@ module Denebola
     def scan_index
       total = bytesize
       if @indexed_offset == total
-        append_line_start(@pending_cr) if @pending_cr
+        @line_starts << [@pending_cr].pack("Q<") if @pending_cr
         @pending_cr = nil
         @index_complete = true
         @checkpoints[-1] = [@indexed_offset, @indexed_characters, @indexed_utf16, nil]
         return
       end
 
-      raw = read_bytes(@indexed_offset, [chunk_size, total - @indexed_offset].min)
+      raw = read_bytes(@indexed_offset, [chunk_size, INDEX_STEP, total - @indexed_offset].min)
       complete = complete_utf8_length(raw)
-      text = raw.byteslice(0, complete).force_encoding(Encoding::UTF_8)
+      bytes = raw.byteslice(0, complete)
+      text = bytes.dup.force_encoding(Encoding::UTF_8)
       raise Error, "file contains invalid UTF-8" if complete.zero? || !text.valid_encoding?
 
-      if text.ascii_only?
-        scan_ascii_index(text)
-      else
-        scan_unicode_index(text)
-      end
+      index_line_starts(bytes)
+      @indexed_characters += text.length
+      @indexed_utf16 += Edit.utf16_length(text)
       @indexed_offset += complete
       @checkpoints << [@indexed_offset, @indexed_characters, @indexed_utf16, @pending_cr]
       scan_index if @indexed_offset == total
     end
 
-    def append_line_start(offset)
-      return if unpack_line_start(packed_line_count - 1) == offset
-      @line_starts << [offset].pack("Q<")
+    def index_line_starts(bytes)
+      scanned = @pending_cr && bytes.getbyte(0) == 10 ? 1 : 0
+      starts = @pending_cr ? [@indexed_offset + scanned] : []
+      Edit.each_line_break(bytes, scanned) { |_start, finish| starts << @indexed_offset + finish }
+      @pending_cr = bytes.end_with?("\r") ? starts.pop : nil
+      @line_starts << starts.pack("Q<*")
     end
 
     def packed_line_count = @line_starts.bytesize / 8
@@ -552,73 +542,7 @@ module Denebola
       base, characters, units = checkpoint
       text = read_bytes(base, offset - base).force_encoding(Encoding::UTF_8)
       raise RangeError, "offset inside UTF-8 character" unless text.valid_encoding?
-      [characters + text.length, units + (text.ascii_only? ? text.bytesize : text.encode(Encoding::UTF_16LE).bytesize / 2)]
-    end
-
-    def each_codepoint_from(offset)
-      while offset < bytesize
-        raw = read_bytes(offset, [chunk_size, bytesize - offset].min)
-        complete = complete_utf8_length(raw)
-        text = raw.byteslice(0, complete).force_encoding(Encoding::UTF_8)
-        raise Error, "file contains invalid UTF-8" if complete.zero? || !text.valid_encoding?
-        cursor = offset
-        text.each_codepoint do |codepoint|
-          finish = cursor + codepoint.chr(Encoding::UTF_8).bytesize
-          yield codepoint, cursor, finish
-          cursor = finish
-        end
-        offset += complete
-      end
-    end
-
-    def scan_ascii_index(text)
-      base = @indexed_offset
-      @indexed_characters += text.bytesize
-      @indexed_utf16 += text.bytesize
-      scan_from = 0
-      if @pending_cr
-        if text.start_with?("\n")
-          append_line_start(base + 1)
-          scan_from = 1
-        else
-          append_line_start(@pending_cr)
-        end
-        @pending_cr = nil
-      end
-      text.b.byteslice(scan_from, text.bytesize - scan_from).scan(/\r\n|[\r\n]/n) do |ending|
-        finish = base + scan_from + Regexp.last_match.end(0)
-        if ending == "\r" && finish == base + text.bytesize
-          @pending_cr = finish
-        else
-          append_line_start(finish)
-        end
-      end
-    end
-
-    def scan_unicode_index(text)
-      cursor = @indexed_offset
-      text.each_codepoint do |codepoint|
-        width = codepoint.chr(Encoding::UTF_8).bytesize
-        finish = cursor + width
-        @indexed_characters += 1
-        @indexed_utf16 += codepoint > 0xFFFF ? 2 : 1
-        if @pending_cr
-          if codepoint == 10
-            append_line_start(finish)
-            @pending_cr = nil
-            cursor = finish
-            next
-          end
-          append_line_start(@pending_cr)
-          @pending_cr = nil
-        end
-        if codepoint == 13
-          @pending_cr = finish
-        elsif codepoint == 10 || codepoint == 0x2028 || codepoint == 0x2029
-          append_line_start(finish)
-        end
-        cursor = finish
-      end
+      [characters + text.length, units + Edit.utf16_length(text)]
     end
 
     def complete_utf8_length(value)

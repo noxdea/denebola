@@ -181,15 +181,7 @@ module Denebola
       raise RangeError, "UTF-16 offset out of bounds" unless utf16_offset.is_a?(Integer) && utf16_offset.between?(0, utf16_length)
       _, chunk, prefix = tree.locate(utf16_offset, :utf16_length)
       return bytesize unless chunk
-      units = prefix.utf16_length
-      bytes = prefix.bytesize
-      chunk.text.each_codepoint do |codepoint|
-        return bytes if units == utf16_offset
-        units += codepoint > 0xffff ? 2 : 1
-        bytes += codepoint.chr(Encoding::UTF_8).bytesize
-        raise RangeError, "UTF-16 offset splits a surrogate pair" if units > utf16_offset
-      end
-      bytes
+      prefix.bytesize + Edit.utf16_prefix_bytesize(chunk.text, utf16_offset - prefix.utf16_length)
     end
 
     def utf16_point_at(byte_offset)

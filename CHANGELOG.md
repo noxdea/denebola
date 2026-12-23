@@ -5,6 +5,8 @@
 - Keep rope chunks evenly filled, so typing at one position no longer leaves a one-byte chunk per edit.
 - Apply large edit batches up to 25 times faster and build non-ASCII ropes about 7 times faster.
 - Stop ropes from retaining the complete source string.
+- Make `LazyRope` edits about 80 times faster on files with many lines, and rescan at most 64 KiB before an edit instead of a complete chunk. Views returned by `apply_edits` keep the index before their first change.
+- Speed up line indexes, positions, and UTF-16 conversions of non-ASCII and CRLF text.
 
 ## 0.4.0 — 2026-09-25
 
