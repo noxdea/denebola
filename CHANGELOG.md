@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Build large sheets in less than half the time. The index for partial summaries is built only when many summaries need it, and the others read the cells.
+
 ## 0.4.1 — 2026-12-24
 
 - Keep rope chunks evenly filled, so typing at one position no longer leaves a one-byte chunk per edit.

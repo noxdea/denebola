@@ -136,6 +136,14 @@ module Denebola
             types: { value.class => 1 })
       end
 
+      def self.of(values)
+        numbers = values.grep(Numeric)
+        ordered = numbers.all? { |number| number.is_a?(Integer) || (number.is_a?(Float) && !number.nan?) }
+        return values.sum(zero) { |value| value(value) } unless ordered
+
+        new(count: values.length, sum: numbers.reduce(0, :+), min: numbers.min, max: numbers.max, types: values.map(&:class).tally)
+      end
+
       def +(other)
         return other if count.zero?
         return self if other.count.zero?
@@ -277,10 +285,10 @@ module Denebola
       column_axis = @column_axis.ensure_length(new_column_count)
       index = if new_column_count <= 1
         nil
-      elsif @range_index
-        @range_index.update(row_axis.index_at(row), column_axis.index_at(column), self[row, column], value)
+      elsif (built = built_index)
+        built.update(row_axis.index_at(row), column_axis.index_at(column), self[row, column], value)
       else
-        RangeIndex.from_rows(rows, row_axis, column_axis)
+        PendingIndex.new(rows, row_axis, column_axis)
       end
       with_rows(rows, new_column_count, index, row_axis, column_axis)
     end
@@ -364,8 +372,7 @@ module Denebola
       index = if new_column_count <= 1
         nil
       # Updating one cell costs about ten times its share of a rebuild.
-      elsif @range_index && updates.sum { |_, edits| edits.length } * 10 < cell_count
-        range_index = @range_index
+      elsif (range_index = built_index) && updates.sum { |_, edits| edits.length } * 10 < cell_count
         updates.each do |row, edits|
           edits.each do |column, value|
             old_value = self[row, column]
@@ -376,7 +383,7 @@ module Denebola
         end
         range_index
       else
-        RangeIndex.from_rows(rows, row_axis, column_axis)
+        PendingIndex.new(rows, row_axis, column_axis)
       end
       with_rows(rows, new_column_count, index, row_axis, column_axis)
     end
@@ -394,10 +401,10 @@ module Denebola
       rows = concat(concat(before, tree([replacement], RowSummary)), after)
       index = if column_count <= 1
         nil
-      elsif @range_index
-        @range_index.update(@row_axis.index_at(row), @column_axis.index_at(column), self[row, column], nil)
+      elsif (built = built_index)
+        built.update(@row_axis.index_at(row), @column_axis.index_at(column), self[row, column], nil)
       else
-        RangeIndex.from_rows(rows, @row_axis, @column_axis)
+        PendingIndex.new(rows, @row_axis, @column_axis)
       end
       with_rows(rows, column_count, index)
     end
@@ -426,14 +433,13 @@ module Denebola
       _, tail = split_axis(@rows, top, :row)
       rows, = split_axis(tail, [bottom + 1 - top, row_count - top].min, :row)
       return rows.summary.values if left.zero? && right >= column_count - 1
-      raise "missing 2D range index for partial summary" unless @range_index
-      row_ranges = @row_axis.ranges(top, bottom)
-      column_ranges = @column_axis.ranges(left, right)
-      row_ranges.sum(Summary.zero) do |row_first, row_last|
-        column_ranges.sum(Summary.zero) do |column_first, column_last|
-          @range_index.summary(row_first, column_first, row_last, column_last)
-        end
+      if @range_index.is_a?(PendingIndex) && @range_index.scan?(rows.summary.values.count)
+        values = []
+        rows.each { |item| each_column(item.columns, left, right) { |_column, value| values << value } if item.is_a?(Row) }
+        return Summary.of(values)
       end
+
+      indexed_summary(top, left, bottom, right)
     end
 
     def insert_rows(at, count)
@@ -454,7 +460,7 @@ module Denebola
       removed_count = [count, row_count - at].min
       removed, after = split_axis(tail, removed_count, :row)
       rows = concat(before, after)
-      index = @range_index
+      index = built_index
       if index && column_count > 1
         row = at
         removed.each do |item|
@@ -476,6 +482,7 @@ module Denebola
         end
       end
       row_axis = @row_axis.delete(at, count)
+      index ||= removed.summary.values.count.zero? ? @range_index : PendingIndex.new(rows, row_axis, @column_axis) if column_count > 1
       with_rows(rows, column_count, index, row_axis)
     end
 
@@ -493,7 +500,7 @@ module Denebola
       rows = tree(coalesce_gaps(rows, :row), RowSummary)
       new_column_count = column_count + count
       column_axis = @column_axis.insert(at, count)
-      index = @range_index || RangeIndex.from_rows(rows, @row_axis, column_axis) if new_column_count > 1
+      index = @range_index || PendingIndex.new(rows, @row_axis, column_axis) if new_column_count > 1
       with_rows(rows, new_column_count, index, @row_axis, column_axis)
     end
 
@@ -501,7 +508,7 @@ module Denebola
       validate_delete(at, count, column_count)
       return self if count.zero? || at == column_count
       rows = []
-      index = @range_index
+      index = built_index
       delete_count = [count, column_count - at].min
       row = 0
       @rows.each do |item|
@@ -527,7 +534,7 @@ module Denebola
       new_column_count = column_count - delete_count
       column_axis = @column_axis.delete(at, count)
       index = nil if new_column_count <= 1
-      index ||= RangeIndex.new if new_column_count > 1
+      index ||= rows.summary.values.count == cell_count ? @range_index : PendingIndex.new(rows, @row_axis, column_axis) if new_column_count > 1
       with_rows(rows, new_column_count, index, @row_axis, column_axis)
     end
 
@@ -541,7 +548,7 @@ module Denebola
       raise "incorrect column-axis extent" unless @column_axis.extent == column_count
       if column_count > 1
         raise "missing 2D range index" unless @range_index
-        @range_index.check_invariants!
+        range_index.check_invariants!
         range_summary = indexed_summary(0, 0, row_count - 1, column_count - 1)
         cells = @rows.summary.values
         # Float sums depend on the order of addition, which differs between the two trees.
@@ -579,6 +586,9 @@ module Denebola
 
     private
 
+    def built_index = @range_index.is_a?(PendingIndex) ? @range_index.built : @range_index
+    def range_index = @range_index.is_a?(PendingIndex) ? @range_index.build : @range_index
+
     def validate_coordinate(row, column)
       raise ArgumentError, "row and column must be non-negative integers" unless row.is_a?(Integer) && row >= 0 && column.is_a?(Integer) && column >= 0
     end
@@ -609,11 +619,12 @@ module Denebola
     def indexed_summary(top, left, bottom, right)
       return Summary.zero if top > bottom || left > right
 
+      index = range_index
       row_ranges = @row_axis.ranges(top, bottom)
       column_ranges = @column_axis.ranges(left, right)
       row_ranges.sum(Summary.zero) do |row_first, row_last|
         column_ranges.sum(Summary.zero) do |column_first, column_last|
-          @range_index.summary(row_first, column_first, row_last, column_last)
+          index.summary(row_first, column_first, row_last, column_last)
         end
       end
     end
@@ -769,14 +780,18 @@ module Denebola
 
     def each_column(columns, left, right)
       return if left >= columns.summary.column_count
-      _, tail = split_axis(columns, left, :column)
-      selected, = split_axis(tail, [right + 1 - left, columns.summary.column_count - left].min, :column)
-      column = left
-      selected.each do |item|
+      column = 0
+      # Walking over a few cells costs less than splitting the tree.
+      if left > 32
+        _, columns = split_axis(columns, left, :column)
+        column = left
+      end
+      columns.each do |item|
+        break if column > right
         if item.is_a?(Gap)
           column += item.length
         else
-          yield column, item.value
+          yield column, item.value if column >= left
           column += 1
         end
       end
