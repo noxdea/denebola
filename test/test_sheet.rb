@@ -52,16 +52,16 @@ class SheetTest < Minitest::Test
 
   def test_blank_axis_edits_reuse_range_index_and_map_fragmented_coordinates
     sheet = Denebola::Sheet.new.set_many([[0, 0, 10], [2, 4, 20], [5, 8, 30], [8, 12, 40]])
-    index = sheet.instance_variable_get(:@range_index)
+    index = sheet.send(:range_index)
 
     changed = sheet.insert_rows(2, 3).insert_columns(6, 2)
-    assert_same index, changed.instance_variable_get(:@range_index)
+    assert_same index, changed.send(:range_index)
     assert_equal [10, 20, 30, 40], changed.each_in(0, 0, 11, 14).map { |_, value| value }
     assert_equal 100, changed.summary(0, 0, 11, 14).sum
     changed.check_invariants!
 
     restored = changed.delete_rows(2, 3).delete_columns(6, 2)
-    assert_same index, restored.instance_variable_get(:@range_index)
+    assert_same index, restored.send(:range_index)
     assert_equal sheet.each_in(0, 0, 8, 12).to_a, restored.each_in(0, 0, 8, 12).to_a
     assert_equal sheet.summary(0, 0, 8, 12), restored.summary(0, 0, 8, 12)
     restored.check_invariants!
@@ -256,6 +256,7 @@ class SheetTest < Minitest::Test
       [[row * 2, 1, row], [row * 2, 7, row.even? ? "label" : row * 3]]
     end
     sheet = Denebola::Sheet.new.set_many(cells)
+    101.times { sheet.summary(0, 1, 1_200, 6) } # Reading every cell often enough builds the index.
     top, bottom, left, right = 120, 980, 7, 7
     expected_values = cells.filter_map do |row, column, value|
       value if row.between?(top, bottom) && column.between?(left, right)

@@ -405,6 +405,37 @@ module Denebola
       end
     end
 
-    private_constant :RangeIndex
+    # An index that nobody has needed yet. Rows and columns keep their numbers in the
+    # axes, so a sheet with rows or columns inserted later can share it.
+    class PendingIndex
+      # Building takes about as long as reading every cell this many times.
+      SCANS = 100
+      attr_reader :built
+
+      def initialize(rows, row_axis, column_axis)
+        @source = [rows, row_axis, column_axis]
+        @unread = rows.summary.values.count * SCANS
+      end
+
+      # Whether a summary should read the cells instead. Few summaries cost less without an
+      # index, so it is built once they have spent as long on reading.
+      def scan?(cells)
+        return false if @built || cells > @unread
+
+        @unread -= cells
+        true
+      end
+
+      def build
+        source = @source
+        return @built if @built
+
+        @built = RangeIndex.from_rows(*source)
+        @source = nil
+        @built
+      end
+    end
+
+    private_constant :RangeIndex, :PendingIndex
   end
 end
