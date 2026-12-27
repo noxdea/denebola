@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.2 — 2026-12-28
 
 - Build large sheets in less than half the time. The index for partial summaries is built only when many summaries need it, and the others read the cells.
 - Write the edits of `Rope#apply_edits` that fall into the same chunks together. 100,000 edits take a thirtieth of the time.
