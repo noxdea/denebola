@@ -57,27 +57,7 @@ module Denebola
 
     def replace(range, text)
       start, finish = byte_bounds(range)
-      replacement = Edit.normalize_text(text)
-      first_index, first, prefix = locate_byte_offset(start)
-      last_index, last, suffix = locate_byte_offset(finish)
-      if first_index.positive? && start == prefix.bytesize
-        first_index -= 1
-        first = tree[first_index]
-        prefix = tree.prefix_summary(first_index)
-      end
-      local_start = start - prefix.bytesize
-      local_finish = finish - suffix.bytesize
-      first ||= Chunk.new("")
-      last ||= Chunk.new("")
-      combined = first.text.byteslice(0, local_start) + replacement + last.text.byteslice(local_finish, last.text.bytesize - local_finish)
-      values = chunks(combined)
-      if first_index == last_index
-        updated = tree.replace_at(first_index, values)
-      else
-        tail = last_index < tree.size ? last_index + 1 : tree.size
-        updated = tree.slice(0, first_index).append(values).append(tree.slice(tail, tree.size - tail))
-      end
-      with_tree(updated)
+      splice([[start, finish, Edit.normalize_text(text)]])
     end
 
     # Ranges refer to the original snapshot. Adjacent edits are allowed; overlaps are rejected.
@@ -88,8 +68,7 @@ module Denebola
         raise ArgumentError, "overlapping edits" if start < previous
         previous = finish
       end
-      # Working backwards keeps the original offsets of the remaining edits valid.
-      normalized.reverse_each.reduce(self) { |rope, (start, finish, text)| rope.replace(start...finish, text) }
+      normalized.empty? ? self : splice(normalized)
     end
 
     def byteslice(offset, length = nil)
@@ -249,6 +228,64 @@ module Denebola
 
     def with_tree(tree) = self.class.new(chunk_size: chunk_size, tree: tree)
 
+    # Takes sorted edits. Those that touch the same chunks are written together.
+    def splice(edits)
+      changes = []
+      index = chunk = text = nil
+      from = position = chunk_end = 0
+      close = lambda do
+        text << chunk.text.byteslice(position - chunk_end, chunk_end - position) if chunk && position < chunk_end
+        changes << [from, [index + 1, tree.size].min, chunks(text)]
+      end
+      edits.each do |start, finish, replacement|
+        if text && start <= chunk_end
+          raise_if_splitting(chunk, start - chunk_end)
+        else
+          close.call if text
+          index, chunk, prefix = locate_byte_offset(start)
+          position = prefix.bytesize
+          # The neighbours of an edited border may form one grapheme cluster with the new text.
+          if index.positive? && start == position
+            index -= 1
+            chunk = tree[index]
+            position -= chunk.text.bytesize
+          end
+          chunk_end = position + (chunk ? chunk.text.bytesize : 0)
+          from = index
+          text = String.new(encoding: Encoding::UTF_8)
+        end
+        text << chunk.text.byteslice(position - chunk_end, start - position) if start > position
+        text << replacement
+        position = finish
+        if finish < chunk_end
+          raise_if_splitting(chunk, finish - chunk_end)
+        else
+          index, chunk, prefix = locate_byte_offset(finish)
+          chunk_end = prefix.bytesize + (chunk ? chunk.text.bytesize : 0)
+        end
+      end
+      close.call
+      with_tree(replace_chunks(changes))
+    end
+
+    # A new tree costs a summary for each chunk, and a replacement one for each entry of its path.
+    def replace_chunks(changes)
+      if changes.length > 1 && changes.length * 32 > tree.size
+        old = tree.to_a
+        kept = 0
+        items = changes.each_with_object([]) do |(from, upto, values), result|
+          result.concat(old[kept...from], values)
+          kept = upto
+        end
+        return Tree.new(items.concat(old[kept..]), summary: TextSummary, branching: tree.branching)
+      end
+      # Working backwards keeps the indexes of the remaining changes valid.
+      changes.reverse_each.reduce(tree) do |updated, (from, upto, values)|
+        next updated.replace_at(from, values) if upto - from <= 1
+        updated.slice(0, from).append(values).append(updated.slice(upto, updated.size - upto))
+      end
+    end
+
     # Pieces are sized evenly: filling each to chunk_size would leave a sliver behind every edit of a full chunk.
     def chunks(text)
       result = []
@@ -303,9 +340,13 @@ module Denebola
       raise RangeError, "byte offset out of bounds" unless offset.is_a?(Integer) && offset.between?(0, bytesize)
       result = tree.locate(offset, :bytesize)
       chunk = result[1]
-      byte = chunk&.text&.getbyte(offset - result[2].bytesize)
-      raise RangeError, "byte offset splits a UTF-8 character" if byte && (byte & 0xc0) == 0x80
+      raise_if_splitting(chunk, offset - result[2].bytesize)
       result
+    end
+
+    def raise_if_splitting(chunk, local)
+      byte = chunk&.text&.getbyte(local)
+      raise RangeError, "byte offset splits a UTF-8 character" if byte && (byte & 0xc0) == 0x80
     end
 
     def summary_before(offset)

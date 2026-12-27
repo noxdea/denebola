@@ -107,6 +107,27 @@ class RopeTest < Minitest::Test
     end
   end
 
+  def test_random_batches_of_edits_match_a_string
+    random = Random.new(7)
+    pieces = ["a", "bc", "\r", "\n", "\r\n", "é", "e\u0301", "日本", "👨‍👩‍👧", " "]
+    [4, 16, 64].each do |chunk_size|
+      200.times do
+        text = Array.new(random.rand(80)) { pieces.sample(random: random) }.join
+        starts = (0..text.length).map { |index| text[0, index].bytesize }
+        cuts = Array.new(2 * random.rand(1..20)) { starts.sample(random: random) }.sort
+        edits = cuts.each_slice(2).map { |from, upto| [from...upto, random.rand(3).zero? ? "" : pieces.sample(random: random)] }
+        expected = text.b
+        edits.reverse_each { |range, replacement| expected[range] = replacement.b }
+        rope = Denebola::Rope.new(text, chunk_size: chunk_size, branching: 4)
+        updated = rope.apply_edits(edits)
+        assert_equal expected.force_encoding(Encoding::UTF_8), updated.to_s
+        assert updated.check_invariants!
+        assert_equal text, rope.to_s
+      end
+    end
+    assert_raises(RangeError) { Denebola::Rope.new("aé").apply_edits([[0...1, "b"], [2...3, ""]]) }
+  end
+
   def test_batch_edit_order_uses_utf8_byte_offsets_and_round_trips_inverse_edits
     rope = Denebola::Rope.new("a😀b")
     edits = [[1...1, "é"], [1...1, "界"], [1...5, "🙂"]]
