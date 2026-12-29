@@ -47,6 +47,133 @@ class LazyRopeTest < Minitest::Test
     end
   end
 
+  def test_rejects_invalid_options
+    with_file("a") do |file, _rope|
+      [3, 4.5, nil, "8"].each { |size| assert_raises(ArgumentError) { Denebola::LazyRope.open(file.path, chunk_size: size) } }
+      [0, -1, 1.5, nil].each { |count| assert_raises(ArgumentError) { Denebola::LazyRope.open(file.path, cache_chunks: count) } }
+      assert_raises(ArgumentError) { Denebola::LazyRope.open(file.path, encoding: Encoding::UTF_16LE) }
+    end
+    with_file("abc") do |_file, rope|
+      assert_raises(TypeError) { rope.byteslice(1.0) }
+      assert_raises(TypeError) { rope.byteslice(nil, 1) }
+      assert_raises(RangeError) { rope.byteslice(0, 1.0) }
+    end
+  end
+
+  def test_only_a_leading_bom_is_skipped
+    { "\uFEFF" => "", "\uFEFF\uFEFFa" => "\uFEFFa", "a\uFEFF" => "a\uFEFF", "日" => "日" }.each do |content, text|
+      with_file(content) do |_file, rope|
+        assert_equal [text, text.bytesize, text.empty?], [rope.to_s, rope.bytesize, rope.empty?]
+        assert_equal text.length, rope.length
+      end
+    end
+  end
+
+  def test_each_question_can_be_the_first_one
+    text = "abcdefgh\r\n日本😀\r\n\r\nxyz"
+    eager = Denebola::Rope.new(text)
+    questions = (0..3).flat_map { |row| [[:line, row], [:line_start, row]] }
+    boundaries = text.each_char.inject([0]) { |offsets, char| offsets << offsets.last + char.bytesize }
+    questions += boundaries.product(%i[point_at utf16_point_at utf16_offset_at character_offset_at]).map(&:reverse)
+    questions += (0..text.length).map { |index| [:offset_at_character, index] }
+    questions += [[:length], [:utf16_length], [:offset_at_utf16, 14], [:offset_at, Denebola::Point.new(1, 2)],
+                  [:offset_at_utf16_point, Denebola::Point.new(1, 4)]]
+    questions.each do |question|
+      with_file(text) { |_file, rope| assert_equal eager.public_send(*question), rope.public_send(*question), question.inspect }
+    end
+    with_file(text) { |_file, rope| assert_equal 8, rope.line_end(0) }
+    with_file(text) { |_file, rope| assert_equal ["fgh", 5], rope.line_window(0, from: 5) }
+  end
+
+  def test_estimates_lines_from_the_first_chunk
+    { "abc\n" * 50 => 51, "abc\r" * 50 => 51, "abcdefgh\n" => 1, "a\nbcdefgh" => 3, "a\n" => 2, "" => 1 }.each do |text, count|
+      with_file(text) { |_file, rope| assert_equal count, rope.line_count, text.inspect }
+    end
+  end
+
+  def test_reports_invalid_utf8_wherever_it_is
+    ["\xFF", "abcd\xFF\xFEefgh", "abc\xE3\x81", "\xF0\x9F\x98", "ab\x80\x80\x80\x80\x80cd"].each do |bytes|
+      with_file(bytes.b) do |_file, rope|
+        assert_raises(Denebola::Error) { rope.to_s }
+        assert_raises(Denebola::Error) { rope.line_count(exact: true) }
+        assert_raises(Denebola::Error) { rope.length }
+      end
+    end
+  end
+
+  def test_edits_after_indexing_keep_rows_right_at_every_position
+    text = "ab\n\rcdef\r\n\rgh\r\r\nij\n"
+    (0..text.length).each do |start|
+      ["\n", "\r", "x"].product([0, 1, 9]) do |inserted, removed|
+        finish = [start + removed, text.length].min
+        expected = text[0, start] + inserted + text[finish..]
+        with_file(text) do |_file, rope|
+          rope.line_count(exact: true)
+          changed = rope.apply_edits([[start...finish, inserted], [text.length...text.length, "end"]])
+          assert_rows(expected + "end", changed)
+          assert_rows(text, rope)
+          assert_rows(expected, rope.edit(start...finish, inserted))
+        end
+      end
+    end
+  end
+
+  def assert_rows(text, rope)
+    eager = Denebola::Rope.new(text)
+    assert_equal text, rope.to_s
+    assert_equal (0...eager.line_count).map { |row| [eager.line_start(row), eager.line(row)] },
+      (0...rope.line_count(exact: true)).map { |row| [rope.line_start(row), rope.line(row)] }, text.inspect
+    assert rope.check_invariants!
+  end
+
+  def test_reads_across_inserted_text_of_many_chunks
+    inserted = "0123456789日" * 400
+    with_file("abcdef") do |_file, rope|
+      rope.insert(3, inserted).insert(1, "").insert(5, "")
+      text = "abc" + inserted + "def"
+      [[0, text.bytesize], [2, 3000], [1500, 3000], [1024 + 3, 1024], [4000, 1203]].each do |start, length|
+        length -= 1 until text.byteslice(start, length).valid_encoding?
+        assert_equal text.byteslice(start, length), rope.byteslice(start, length).to_s
+      end
+      assert rope.check_invariants!
+    end
+  end
+
+  def test_counts_the_bytes_that_each_view_keeps_in_memory
+    with_file("abcdefghij") do |_file, rope|
+      assert_equal 0, rope.cached_bytes
+      rope.byteslice(0, 3)
+      assert_equal 4, rope.cached_bytes
+      changed = rope.apply_edits([[10...10, "!"]])
+      assert_equal 0, changed.cached_bytes
+      changed.byteslice(0, 3)
+      assert_equal 4, changed.cached_bytes
+      rope.to_s
+      assert_equal 6, rope.cached_bytes
+      assert_equal 4, changed.cached_bytes
+    end
+  end
+
+  def test_indexed_views_notice_closing_and_replacement
+    skip "Windows cannot retarget links or remove open files freely" if Gem.win_platform?
+    Dir.mktmpdir("denebola-link") do |directory|
+      %w[first second].each { |name| File.binwrite(File.join(directory, name), "a\nb") }
+      link = File.join(directory, "link")
+      File.symlink("first", link)
+      rope = Denebola::LazyRope.open(link)
+      assert_equal 2, rope.line_count(exact: true)
+      assert_equal "b", rope.line(1)
+      File.delete(link)
+      assert_raises(Denebola::Error) { rope.line(1) }
+      File.symlink("second", link)
+      assert_raises(Denebola::Error) { rope.line(1) }
+      rope.close
+      assert_raises(IOError) { rope.line(1) }
+    ensure
+      rope&.close
+    end
+  end
+
   def test_line_ends_and_bounded_utf8_windows
     source = "\u03B1\u03B2\u03B3\u{1F600}delta\r\nx\u2028last"
     with_file(source) do |_file, rope|

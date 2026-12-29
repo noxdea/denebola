@@ -20,6 +20,8 @@ class CodeEditorBufferTest < Minitest::Test
     buffer = Denebola::CodeEditorBuffer.new(original)
     refute buffer.can_undo?
     refute buffer.can_redo?
+    assert_same buffer, buffer.undo
+    assert_equal "one\ntwo", buffer.to_s
 
     assert_same buffer, buffer.replace(0...3, "first")
     assert_equal "first\ntwo", buffer.to_s

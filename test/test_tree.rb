@@ -44,6 +44,38 @@ class TreeTest < Minitest::Test
     assert_equal 3, source.cursor(dimension).seek(2).item.value
   end
 
+  def test_a_new_cursor_starts_at_the_first_item_and_stops_at_both_ends
+    cursor = tree([2, 3]).cursor(:value)
+    assert_equal [0, 2, 0], [cursor.index, cursor.item.value, cursor.summary.value]
+    assert_nil cursor.prev
+    assert_equal [0, 2, 0], [cursor.index, cursor.item.value, cursor.summary.value]
+    assert_equal 3, cursor.next.value
+    assert_equal [1, 2], [cursor.index, cursor.summary.value]
+    2.times do
+      assert_nil cursor.next
+      assert_equal [2, nil, 5], [cursor.index, cursor.item, cursor.summary.value]
+    end
+    assert_equal 3, cursor.prev.value
+    assert_equal [1, 2], [cursor.index, cursor.summary.value]
+    assert_empty cursor.read_until(2).to_a
+    assert_equal 3, cursor.item.value
+    assert_raises(RangeError) { cursor.read_until(1) }
+    assert_equal 3, cursor.item.value, "a refused read does not move the cursor"
+    assert_nil tree([]).cursor(:value).item
+  end
+
+  def test_text_dimensions_measure_summaries
+    line = Struct.new(:text, :summary)
+    lines = ["a\n", "日\n", "😀\n"].map { |text| line.new(text, Denebola::TextSummary.from_text(text)).freeze }
+    source = Denebola::Tree.new(lines, summary: Denebola::TextSummary)
+    { BYTES: [2, 6], CHARACTERS: [2, 4], UTF16: [2, 4], LINE_BREAKS: [1, 2] }.each do |name, (second, third)|
+      dimension = Denebola::Dimensions.const_get(name)
+      assert_equal "a\n", source.cursor(dimension).seek(second - 1).item.text, name
+      assert_equal "日\n", source.cursor(dimension).seek(second).item.text, name
+      assert_equal "😀\n", source.cursor(dimension).seek(third).item.text, name
+    end
+  end
+
   def test_push_shares_untouched_branches
     source = tree((1..1000).to_a, branching: 8)
     changed = source.push(Item.new(1001).freeze)

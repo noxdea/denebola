@@ -182,6 +182,53 @@ class RopeTest < Minitest::Test
     assert_equal rope_error.message, anchor_error.message
   end
 
+  def test_anchor_tables
+    # The same edits, given out of order: "bc" becomes "XYZ", "!" goes before "e", and "g" goes away.
+    edits = [[4...4, "!"], [6..6, ""], [1..2, "XYZ"]]
+    left = [0, 1, 1, 1, 5, 7, 8, 8, 9]
+    right = [0, 4, 4, 4, 6, 7, 8, 8, 9]
+    9.times do |offset|
+      assert_equal left[offset], Denebola::Anchor.new(offset, bias: :left).transform(edits).offset, "left #{offset}"
+      moved = Denebola::Anchor.new(offset).transform(edits)
+      assert_equal [right[offset], :right], [moved.offset, moved.bias], "right #{offset}"
+    end
+    assert_equal 5, Denebola::Anchor.new(5).transform([]).offset
+    # An insertion after a replaced range, listed first.
+    listed = [[2...2, "x"], [0...2, "y"]]
+    assert_equal "yxc", Denebola::Rope.new("abc").apply_edits(listed).to_s
+    assert_equal 2, Denebola::Anchor.new(2).transform(listed).offset
+  end
+
+  def test_anchor_rejects_invalid_arguments
+    [-1, 1.0, nil].each { |offset| assert_raises(ArgumentError) { Denebola::Anchor.new(offset) } }
+    assert_equal 0, Denebola::Anchor.new(0).offset
+    assert_raises(ArgumentError) { Denebola::Anchor.new(0, bias: :middle) }
+    anchor = Denebola::Anchor.new(1)
+    assert_raises(TypeError) { anchor.transform([[1, "x"]]) }
+    [0.0...1, 0...1.5, -1...1, 2...1].each { |range| assert_raises(ArgumentError, range.inspect) { anchor.transform([[range, "x"]]) } }
+    assert_raises(ArgumentError) { anchor.transform([[0...3, "x"], [2...4, "y"]]) }
+  end
+
+  def test_points_are_checked_values
+    point = Denebola::Point.new(1, 2)
+    assert_equal point, Denebola::Point.new(row: 1, column: 2)
+    assert_equal [1, 2], point.to_a
+    assert_equal "#<Denebola::Point row=1 column=2>", point.inspect
+    assert_equal :found, { point => :found }[Denebola::Point.new(1, 2)]
+    [Denebola::Point.new(1, 3), Denebola::Point.new(0, 2), [1, 2], nil].each { |other| refute_equal point, other }
+    [[-1, 0], [0, -1], [1.0, 0], [0, 1.0], [nil, 0]].each { |values| assert_raises(ArgumentError) { Denebola::Point.new(*values) } }
+  end
+
+  def test_text_summaries_are_values
+    summary = Denebola::TextSummary.from_text("ab\nc")
+    assert_equal :found, { summary => :found }[Denebola::TextSummary.from_text("ab\nc")]
+    [Denebola::TextSummary.from_text("ab\rcd"), "ab\nc", nil].each { |other| refute_equal summary, other }
+  end
+
+  def test_rejects_invalid_chunk_sizes
+    [3, 4.5, nil, "8"].each { |size| assert_raises(ArgumentError) { Denebola::Rope.new("a", chunk_size: size) } }
+  end
+
   def test_internal_edit_helpers_load_with_public_subfiles
     code = 'raise unless Denebola.const_defined?(:Edit, false)'
     assert system(RbConfig.ruby, "-Ilib", "-e", "require 'denebola/rope'; #{code}")

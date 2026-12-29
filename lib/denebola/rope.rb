@@ -237,7 +237,19 @@ module Denebola
         text << chunk.text.byteslice(position - chunk_end, chunk_end - position) if chunk && position < chunk_end
         changes << [from, [index + 1, tree.size].min, chunks(text)]
       end
+      # An edit inside a flag or an emoji sequence can move the end of its cluster into the next chunks.
+      extend_to = lambda do |limit|
+        while chunk && limit > chunk_end && (following = tree[index + 1])
+          text << chunk.text.byteslice(position - chunk_end, chunk_end - position) if position < chunk_end
+          position = chunk_end
+          break unless cluster_continues?(text, following.text)
+          index += 1
+          chunk = following
+          chunk_end += chunk.text.bytesize
+        end
+      end
       edits.each do |start, finish, replacement|
+        extend_to.call(start) if text
         if text && start <= chunk_end
           raise_if_splitting(chunk, start - chunk_end)
         else
@@ -264,8 +276,15 @@ module Denebola
           chunk_end = prefix.bytesize + (chunk ? chunk.text.bytesize : 0)
         end
       end
+      extend_to.call(Float::INFINITY)
       close.call
       with_tree(replace_chunks(changes))
+    end
+
+    def cluster_continues?(text, following)
+      return false if text.empty? || (text[-1] + following[0]).match?(CLUSTER_BOUNDARY)
+      cluster = text.grapheme_clusters.last
+      (cluster + following[/\X/]).grapheme_clusters.first != cluster
     end
 
     # A new tree costs a summary for each chunk, and a replacement one for each entry of its path.

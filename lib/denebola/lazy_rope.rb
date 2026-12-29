@@ -311,13 +311,17 @@ module Denebola
     end
 
     def slice_bounds(offset, length)
-      return byte_bounds(offset) if offset.is_a?(Range)
-      raise TypeError, "offset must be an Integer" unless offset.is_a?(Integer)
-      length ||= bytesize - offset
-      raise RangeError, "slice out of bounds" unless length.is_a?(Integer) && length >= 0 && offset.between?(0, bytesize) && offset + length <= bytesize
-      validate_offset(offset)
-      validate_offset(offset + length)
-      [offset, offset + length]
+      if offset.is_a?(Range)
+        start, finish = byte_bounds(offset)
+      else
+        raise TypeError, "offset must be an Integer" unless offset.is_a?(Integer)
+        length ||= bytesize - offset
+        raise RangeError, "slice out of bounds" unless length.is_a?(Integer) && length >= 0 && offset.between?(0, bytesize) && offset + length <= bytesize
+        start, finish = offset, offset + length
+      end
+      validate_offset(start)
+      validate_offset(finish)
+      [start, finish]
     end
 
     def validate_offset(offset)

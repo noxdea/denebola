@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Keep grapheme clusters whole when an edit changes how the following chunk continues, such as typing half a flag before other flags. `Rope#next_grapheme_offset` and `Rope#previous_grapheme_offset` could stop inside such a cluster.
+- Raise `RangeError` when a range passed to `LazyRope#byteslice` or `LazyRope#materialize` splits a character, as `Rope#byteslice` does. It was an `ArgumentError` about invalid text.
+
 ## 0.4.2 — 2026-12-28
 
 - Build large sheets in less than half the time. The index for partial summaries is built only when many summaries need it, and the others read the cells.
